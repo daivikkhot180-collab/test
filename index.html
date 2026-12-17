@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#09090b">
+    <title>RideAssist AI - Riding Co-Pilot</title>
+    <!-- Tailwind CSS for responsive styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font for clean readability -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #09090b;
+            color: #fafafa;
+            overflow: hidden;
+            touch-action: manipulation;
+            height: 100dvh;
+            width: 100vw;
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* Safe area utilities for notched phones */
+        .pt-safe {
+            padding-top: max(0.75rem, env(safe-area-inset-top));
+        }
+        .pb-safe {
+            padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+        }
+        /* Custom animations for HUD */
+        @keyframes pulse-ring {
+            0% { transform: scale(0.95); opacity: 0.7; }
+            50% { transform: scale(1.05); opacity: 1; }
+            100% { transform: scale(0.95); opacity: 0.7; }
+        }
+        .listening-pulse {
+            animation: pulse-ring 1.5s infinite ease-in-out;
+        }
+        .hud-glass {
+            background: rgba(18, 18, 23, 0.75);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        /* Hide scrollbars */
+        ::-webkit-scrollbar {
+            display: none;
+        }
+    </style>
+</head>
+<body class="h-[100dvh] w-screen flex flex-col relative select-none">
+
+    <!-- Camera Feed Layer -->
+    <video id="cameraFeed" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover z-0"></video>
+    <!-- Canvas for capturing frames to send to Gemini Vision -->
+    <canvas id="captureCanvas" class="hidden"></canvas>
+
+    <!-- Fallback/Placeholder Background when camera is off -->
+    <div id="cameraPlaceholder" class="absolute inset-0 bg-zinc-950 flex flex-col items-center justify-center z-0 p-6 text-center">
+        <div class="w-24 h-24 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-6">
+            <i data-lucide="camera-off" class="w-10 h-10 text-emerald-400"></i>
+        </div>
+        <h2 class="text-2xl font-bold text-white mb-2">Camera Ready</h2>
+        <p class="text-zinc-400 max-w-xs text-sm">Tap "Start Co-Pilot" below to activate road scanning, distance alerts, and voice assistance.</p>
+    </div>
+
+    <!-- Top Status HUD Bar -->
+    <header class="relative z-10 flex items-center justify-between px-4 py-3 hud-glass mx-3 mt-3 pt-safe rounded-2xl shadow-lg">
+        <div class="flex items-center gap-2.5">
+            <div class="w-3 h-3 rounded-full bg-zinc-500" id="statusDot"></div>
+            <div>
+                <h1 class="text-sm font-bold tracking-wide text-white leading-none">RideAssist <span class="text-emerald-400">AI</span></h1>
+                <p id="statusText" class="text-[11px] text-zinc-400 mt-0.5 font-medium">Standby</p>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+            <!-- Toggle Voice Output -->
+            <button id="muteBtn" class="p-2.5 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-200 transition active:scale-95" title="Toggle Voice Alerts">
+                <i data-lucide="volume-2" class="w-5 h-5" id="muteIcon"></i>
+            </button>
+            <!-- Settings / Info -->
+            <button id="infoBtn" class="p-2.5 rounded-xl bg-zinc-800/80 hover:bg-zinc-700 text-zinc-200 transition active:scale-95" title="How it works">
+                <i data-lucide="info" class="w-5 h-5"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Center Alert Overlay (Floating Distance / Sign Badges) -->
+    <main class="relative z-10 flex-1 flex flex-col justify-between p-4 pointer-events-none">
+        
+        <!-- Dynamic Road Alert Banner -->
+        <div id="alertBanner" class="hidden w-full max-w-md mx-auto hud-glass rounded-2xl p-4 border-l-4 border-emerald-500 shadow-2xl transition-all duration-300 pointer-events-auto">
+            <div class="flex items-start gap-3">
+                <div id="alertIconBox" class="p-2 rounded-xl bg-emerald-500/20 text-emerald-400 shrink-0">
+                    <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+                </div>
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center justify-between">
+                        <span id="alertCategory" class="text-xs font-bold uppercase tracking-wider text-emerald-400">Road Update</span>
+                        <span id="alertDistance" class="text-xs font-extrabold px-2 py-0.5 rounded-full bg-zinc-800 text-white">-- m</span>
+                    </div>
+                    <p id="alertMessage" class="text-base font-semibold text-white mt-1 leading-snug">Scanning road ahead...</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Bottom Live Transcript / Assistant Reply -->
+        <div id="transcriptBox" class="hidden w-full max-w-md mx-auto hud-glass rounded-2xl p-3.5 mb-2 shadow-xl pointer-events-auto">
+            <div class="flex items-center gap-2 mb-1">
+                <i data-lucide="message-square" class="w-4 h-4 text-sky-400"></i>
+                <span class="text-xs font-semibold text-sky-400 uppercase tracking-wider" id="transcriptLabel">Assistant</span>
+            </div>
+            <p id="transcriptText" class="text-sm text-zinc-100 leading-relaxed"></p>
+        </div>
+
+    </main>
+
+    <!-- Bottom Controls Dock -->
+    <footer class="relative z-10 px-4 pt-4 pb-safe bg-gradient-to-t from-black/95 via-black/70 to-transparent">
+        <div class="max-w-md mx-auto flex items-center justify-between gap-3">
+            
+            <!-- Start / Stop Riding Mode Button -->
+            <button id="toggleScanBtn" class="flex-1 flex items-center justify-center gap-2.5 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold py-4.5 min-h-[60px] px-5 rounded-2xl shadow-lg shadow-emerald-900/40 transition">
+                <i data-lucide="play" class="w-6 h-6" id="scanIcon"></i>
+                <span id="scanBtnText" class="text-base">Start Co-Pilot</span>
+            </button>
+
+            <!-- Native Phone Camera Fallback (works even when permission popup is blocked) -->
+            <label for="nativeCamInput" class="flex items-center justify-center bg-amber-600 hover:bg-amber-500 active:scale-95 text-white min-w-[60px] min-h-[60px] p-4 rounded-2xl shadow-lg shadow-amber-900/40 transition cursor-pointer" title="Open Phone Camera">
+                <i data-lucide="camera" class="w-7 h-7"></i>
+            </label>
+            <input id="nativeCamInput" type="file" accept="image/*" capture="environment" class="hidden">
+
+            <!-- Instant Scan Now Button -->
+            <button id="scanNowBtn" class="hidden items-center justify-center bg-zinc-800/90 hover:bg-zinc-700 active:scale-95 text-white min-w-[60px] min-h-[60px] p-4 rounded-2xl border border-zinc-700 shadow-lg transition" title="Scan Ahead Now">
+                <i data-lucide="scan-eye" class="w-7 h-7 text-emerald-400"></i>
+            </button>
+
+            <!-- Talk to AI Button (Voice Input) -->
+            <button id="talkBtn" class="flex items-center justify-center bg-sky-600 hover:bg-sky-500 active:scale-95 text-white min-w-[60px] min-h-[60px] p-4 rounded-2xl shadow-lg shadow-sky-900/40 transition" title="Talk to Co-Pilot">
+                <i data-lucide="mic" class="w-7 h-7" id="micIcon"></i>
+            </button>
+
+        </div>
+    </footer>
+
+    <!-- Info / Safety Modal -->
+    <div id="infoModal" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-3xl max-w-sm w-full p-6 shadow-2xl">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <i data-lucide="shield-alert" class="w-5 h-5 text-amber-400"></i> Safety & Usage
+                </h3>
+                <button id="closeModalBtn" class="p-1.5 rounded-lg bg-zinc-800 text-zinc-400 hover:text-white">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <ul class="space-y-3 text-sm text-zinc-300 mb-6">
+                <li class="flex gap-2.5"><span class="text-emerald-400 font-bold">1.</span> Mount your phone securely on the handlebar or dashboard facing the road.</li>
+                <li class="flex gap-2.5"><span class="text-emerald-400 font-bold">2.</span> Tap <strong>Start Co-Pilot</strong> to automatically scan for cars, people, and traffic signs every few seconds.</li>
+                <li class="flex gap-2.5"><span class="text-emerald-400 font-bold">3.</span> Tap the <strong>Mic</strong> button anytime to ask questions like <em>"What sign is ahead?"</em> or <em>"Is the road clear?"</em>.</li>
+                <li class="flex gap-2.5 text-amber-300/90 text-xs bg-amber-500/10 p-3 rounded-xl border border-amber-500/20">
+                    Note: AI distance estimates are approximate. Always rely on your own vision and ride safely.
+                </li>
+            </ul>
+            <button id="gotItBtn" class="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition">Got It</button>
+        </div>
+    </div>
+
+    <script>
+        // Initialize Lucide icons
+        lucide.createIcons();
+
+        // Gemini API Configuration (API key is automatically injected by the environment when left blank)
+        const apiKey = "";
+        const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+
+        // DOM Elements
+        const cameraFeed = document.getElementById('cameraFeed');
+        const captureCanvas = document.getElementById('captureCanvas');
+        const cameraPlaceholder = document.getElementById('cameraPlaceholder');
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const toggleScanBtn = document.getElementById('toggleScanBtn');
+        const scanBtnText = document.getElementById('scanBtnText');
+        const scanIcon = document.getElementById('scanIcon');
+        const scanNowBtn = document.getElementById('scanNowBtn');
+        const talkBtn = document.getElementById('talkBtn');
+        const micIcon = document.getElementById('micIcon');
+        const muteBtn = document.getElementById('muteBtn');
+        const muteIcon = document.getElementById('muteIcon');
+        const alertBanner = document.getElementById('alertBanner');
+        const alertCategory = document.getElementById('alertCategory');
+        const alertDistance = document.getElementById('alertDistance');
+        const alertMessage = document.getElementById('alertMessage');
+        const alertIconBox = document.getElementById('alertIconBox');
+        const transcriptBox = document.getElementById('transcriptBox');
+        const transcriptLabel = document.getElementById('transcriptLabel');
+        const transcriptText = document.getElementById('transcriptText');
+        const infoBtn = document.getElementById('infoBtn');
+        const infoModal = document.getElementById('infoModal');
+        const closeModalBtn = document.getElementById('closeModalBtn');
+        const gotItBtn = document.getElementById('gotItBtn');
+        const nativeCamInput = document.getElementById('nativeCamInput');
+
+        // App State
+        let stream = null;
+        let isScanning = false;
+        let isMuted = false;
+        let scanInterval = null;
+        let isProcessing = false;
+        let isListening = false;
+        let recognition = null;
+        let wakeLock = null;
+
+        // Keep phone screen awake while riding
+        async function requestWakeLock() {
+            if ('wakeLock' in navigator) {
+                try {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                } catch (err) {
+                    console.warn('Wake Lock error:', err);
+                }
+            }
+        }
+
+        function releaseWakeLock() {
+            if (wakeLock) {
+                wakeLock.release().catch(() => {});
+                wakeLock = null;
+            }
+        }
+
+        // Haptic feedback for mobile taps and alerts
+        function vibrate(pattern) {
+            if ('vibrate' in navigator) {
+                navigator.vibrate(pattern);
+            }
+        }
+
+        // Setup Speech Recognition if supported
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.continuous = false;
+            recognition.interimResults = false;
+            recognition.lang = 'en-US';
+
+            recognition.onstart = () => {
+                isListening = true;
+                talkBtn.classList.add('listening-pulse', 'bg-rose-600');
+                talkBtn.classList.remove('bg-sky-600');
+                updateStatus('Listening...', 'bg-sky-400');
+                showTranscript('You', 'Listening to your voice...');
+            };
+
+            recognition.onresult = async (event) => {
+                const spokenText = event.results[0][0].transcript;
+                showTranscript('You', `"${spokenText}"`);
+                await handleUserVoiceQuery(spokenText);
+            };
+
+            recognition.onerror = (event) => {
+                console.error('Speech recognition error:', event.error);
+                stopListeningUI();
+                showTranscript('System', 'Could not hear you clearly. Tap the mic to try again.');
+            };
+
+            recognition.onend = () => {
+                stopListeningUI();
+            };
+        }
+
+        function stopListeningUI() {
+            isListening = false;
+            talkBtn.classList.remove('listening-pulse', 'bg-rose-600');
+            talkBtn.classList.add('bg-sky-600');
+            if (isScanning) {
+                updateStatus('Active Scanning', 'bg-emerald-500');
+            } else {
+                updateStatus('Standby', 'bg-zinc-500');
+            }
+        }
+
+        function updateStatus(text, dotColorClass) {
+            statusText.textContent = text;
+            statusDot.className = `w-3 h-3 rounded-full ${dotColorClass}`;
+        }
+
+        function showTranscript(label, text) {
+            transcriptLabel.textContent = label;
+            transcriptText.textContent = text;
+            transcriptBox.classList.remove('hidden');
+        }
+
+        function speakText(text) {
+            if (isMuted || !('speechSynthesis' in window)) return;
+            window.speechSynthesis.cancel(); // Stop any previous speech
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = 1.05; // Slightly brisk for riding
+            utterance.pitch = 1.0;
+            window.speechSynthesis.speak(utterance);
+        }
+
+        // Start / Stop Camera
+        async function startCamera() {
+            if (location.protocol === 'content:' || location.protocol === 'file:') {
+                showTranscript('Host on HTTPS', 'Android Chrome blocks live camera on local files (content://). Upload index.html to Netlify Drop or GitHub Pages for an https:// link, or tap the orange Camera button.');
+                return false;
+            }
+            if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                showTranscript('HTTPS Required', 'Mobile browsers block the camera on HTTP or local files. Open this app via HTTPS, or tap the orange Camera button below.');
+                return false;
+            }
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showTranscript('Camera Blocked', 'Live camera popup is blocked here. Open directly in Chrome/Safari over HTTPS, or tap the orange Camera button below.');
+                return false;
+            }
+            try {
+                if (navigator.permissions && navigator.permissions.query) {
+                    const perm = await navigator.permissions.query({ name: 'camera' });
+                    if (perm.state === 'denied') {
+                        showTranscript('Camera Denied', 'You previously blocked the camera. Tap the lock icon next to the URL -> Permissions -> Allow Camera, or use the orange Camera button.');
+                        return false;
+                    }
+                }
+            } catch (e) {}
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: false
+                });
+                cameraFeed.srcObject = stream;
+                await cameraFeed.play().catch(() => {});
+                cameraPlaceholder.classList.add('hidden');
+                return true;
+            } catch (err) {
+                // Fallback to basic video request if environment camera constraints fail
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                    cameraFeed.srcObject = stream;
+                    await cameraFeed.play().catch(() => {});
+                    cameraPlaceholder.classList.add('hidden');
+                    return true;
+                } catch (fallbackErr) {
+                    console.error("Camera access denied:", fallbackErr);
+                    const msg = fallbackErr.name === 'NotAllowedError'
+                        ? 'Permission denied. Tap the lock icon in your address bar to allow Camera access.'
+                        : `Camera error (${fallbackErr.name}): ${fallbackErr.message}`;
+                    showTranscript('Camera Error', msg);
+                    return false;
+                }
+            }
+        }
+
+        // Analyze road image for cars, people, distances, and signs
+        async function scanRoadAhead() {
+            if (isProcessing || !isScanning) return;
+            const base64Image = captureFrameBase64();
+            if (!base64Image) return;
+
+            isProcessing = true;
+            updateStatus('Analyzing road...', 'bg-amber-400');
+
+            const prompt = `You are a real-time riding safety co-pilot. Analyze this road image quickly.
+Return a JSON object with:
+- "category": "car", "person", "sign", "hazard", or "clear"
+- "distance": short approximate distance string like "8m", "15m", "close", or "none"
+- "message": a very short, urgent spoken alert (max 12 words) telling the rider about the closest car/person distance or any traffic sign visible.
+- "severity": "high", "medium", or "low"`;
+
+            const payload = {
+                contents: [{
+                    role: 'user',
+                    parts: [
+                        { text: prompt },
+                        { inlineData: { mimeType: 'image/jpeg', data: base64Image } }
+                    ]
+                }],
+                generationConfig: {
+                    responseMimeType: 'application/json',
+                    responseSchema: {
+                        type: 'OBJECT',
+                        properties: {
+                            category: { type: 'STRING' },
+                            distance: { type: 'STRING' },
+                            message: { type: 'STRING' },
+                            severity: { type: 'STRING' }
+                        },
+                        required: ['category', 'distance', 'message', 'severity']
+                    }
+                }
+            };
+
+            try {
+                const data = await callGeminiAPI(payload);
+                const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) {
+                    const result = JSON.parse(text);
+                    displayRoadAlert(result);
+                    if (result.severity === 'high' || result.severity === 'medium' || result.category === 'sign') {
+                        speakText(result.message);
+                    }
+                }
+            } catch (err) {
+                console.error("Scan error:", err);
+            } finally {
+                isProcessing = false;
+                if (isScanning && !isListening) {
+                    updateStatus('Active Scanning', 'bg-emerald-500');
+                }
+            }
+        }
+
+        function displayRoadAlert(result) {
+            alertBanner.classList.remove('hidden', 'border-emerald-500', 'border-amber-500', 'border-rose-500');
+            alertIconBox.className = 'p-2 rounded-xl shrink-0 ';
+
+            let borderClass = 'border-emerald-500';
+            let iconColor = 'bg-emerald-500/20 text-emerald-400';
+
+            if (result.severity === 'high') {
+                borderClass = 'border-rose-500';
+                iconColor = 'bg-rose-500/20 text-rose-400';
+                vibrate([200, 100, 200]); // Urgent double vibration
+            } else if (result.severity === 'medium') {
+                borderClass = 'border-amber-500';
+                iconColor = 'bg-amber-500/20 text-amber-400';
+                vibrate(100);
+            }
+
+            alertBanner.classList.add(borderClass);
+            alertIconBox.className += iconColor;
+
+            alertCategory.textContent = result.category.toUpperCase();
+            alertDistance.textContent = result.distance === 'none' ? 'CLEAR' : result.distance;
+            alertMessage.textContent = result.message;
+        }
+
+        // Handle user voice query (with optional live camera frame context)
+        async function handleUserVoiceQuery(question) {
+            updateStatus('Thinking...', 'bg-sky-400');
+            const base64Image = captureFrameBase64();
+            const parts = [{
+                text: `You are RideAssist, a helpful, concise voice co-pilot for a rider. Answer the user's question directly in 1 to 2 short spoken sentences suitable for listening while riding. Question: ${question}`
+            }];
+
+            if (base64Image) {
+                parts.push({ inlineData: { mimeType: 'image/jpeg', data: base64Image } });
+            }
+
+            try {
+                const data = await callGeminiAPI({
+                    contents: [{ role: 'user', parts }]
+                });
+                const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "I couldn't process that right now. Please ride safely.";
+                showTranscript('RideAssist', reply);
+                speakText(reply);
+            } catch (err) {
+                showTranscript('System', 'Network error while contacting co-pilot.');
+            } finally {
+                if (isScanning) updateStatus('Active Scanning', 'bg-emerald-500');
+                else updateStatus('Standby', 'bg-zinc-500');
+            }
+        }
+
+        // Toggle Riding Co-Pilot Mode
+        toggleScanBtn.addEventListener('click', async () => {
+            vibrate(50);
+            if (!isScanning) {
+                const ok = await startCamera();
+                if (!ok) return;
+                await requestWakeLock();
+                isScanning = true;
+                scanBtnText.textContent = 'Stop Co-Pilot';
+                toggleScanBtn.classList.replace('bg-emerald-600', 'bg-rose-600');
+                toggleScanBtn.classList.replace('hover:bg-emerald-500', 'hover:bg-rose-500');
+                scanIcon.setAttribute('data-lucide', 'square');
+                scanNowBtn.classList.remove('hidden');
+                scanNowBtn.classList.add('flex');
+                lucide.createIcons();
+                updateStatus('Active Scanning', 'bg-emerald-500');
+                speakText('Co-pilot activated. Scanning road ahead.');
+
+                // First immediate scan, then every 5 seconds
+                setTimeout(scanRoadAhead, 1000);
+                scanInterval = setInterval(scanRoadAhead, 5000);
+            } else {
+                isScanning = false;
+                clearInterval(scanInterval);
+                releaseWakeLock();
+                stopCamera();
+                scanBtnText.textContent = 'Start Co-Pilot';
+                toggleScanBtn.classList.replace('bg-rose-600', 'bg-emerald-600');
+                toggleScanBtn.classList.replace('hover:bg-rose-500', 'hover:bg-emerald-500');
+                scanIcon.setAttribute('data-lucide', 'play');
+                scanNowBtn.classList.add('hidden');
+                scanNowBtn.classList.remove('flex');
+                alertBanner.classList.add('hidden');
+                lucide.createIcons();
+                updateStatus('Standby', 'bg-zinc-500');
+                speakText('Co-pilot stopped.');
+            }
+        });
+
+        scanNowBtn.addEventListener('click', () => {
+            vibrate(40);
+            if (isScanning) scanRoadAhead();
+        });
+
+        talkBtn.addEventListener('click', () => {
+            vibrate(50);
+            if (!recognition) {
+                showTranscript('System', 'Voice recognition is not supported on this browser.');
+                return;
+            }
+            if (isListening) {
+                recognition.stop();
+            } else {
+                recognition.start();
+            }
+        });
+
+        // Re-acquire wake lock if user switches back to the app on mobile
+        document.addEventListener('visibilitychange', () => {
+            if (isScanning && document.visibilityState === 'visible') {
+                requestWakeLock();
+            }
+        });
+
+        muteBtn.addEventListener('click', () => {
+            isMuted = !isMuted;
+            muteIcon.setAttribute('data-lucide', isMuted ? 'volume-x' : 'volume-2');
+            muteBtn.classList.toggle('text-rose-400', isMuted);
+            lucide.createIcons();
+            if (isMuted && 'speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+            }
+        });
+
+        // Info Modal controls
+        infoBtn.addEventListener('click', () => infoModal.classList.remove('hidden'));
+        closeModalBtn.addEventListener('click', () => infoModal.classList.add('hidden'));
+        gotItBtn.addEventListener('click', () => infoModal.classList.add('hidden'));
+
+        // Native Phone Camera fallback handler (bypasses browser permission popups)
+        nativeCamInput.addEventListener('change', async (event) => {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const base64Image = e.target.result.split(',')[1];
+                updateStatus('Analyzing photo...', 'bg-amber-400');
+                const prompt = `You are a real-time riding safety co-pilot. Analyze this road image quickly.
+Return a JSON object with:
+- "category": "car", "person", "sign", "hazard", or "clear"
+- "distance": short approximate distance string like "8m", "15m", "close", or "none"
+- "message": a very short, urgent spoken alert (max 12 words) telling the rider about the closest car/person distance or any traffic sign visible.
+- "severity": "high", "medium", or "low"`;
+                try {
+                    const data = await callGeminiAPI({
+                        contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: file.type || 'image/jpeg', data: base64Image } }] }],
+                        generationConfig: {
+                            responseMimeType: 'application/json',
+                            responseSchema: {
+                                type: 'OBJECT',
+                                properties: {
+                                    category: { type: 'STRING' },
+                                    distance: { type: 'STRING' },
+                                    message: { type: 'STRING' },
+                                    severity: { type: 'STRING' }
+                                },
+                                required: ['category', 'distance', 'message', 'severity']
+                            }
+                        }
+                    });
+                    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+                    if (text) {
+                        const result = JSON.parse(text);
+                        displayRoadAlert(result);
+                        speakText(result.message);
+                    }
+                } catch (err) {
+                    showTranscript('Scan Error', 'Could not analyze the photo. Please try again.');
+                } finally {
+                    updateStatus(isScanning ? 'Active Scanning' : 'Standby', isScanning ? 'bg-emerald-500' : 'bg-zinc-500');
+                }
+            };
+            reader.readAsDataURL(file);
+            event.target.value = '';
+        });
+    </script>
+</body>
+</html>
